@@ -55,6 +55,90 @@ type brokerMetrics struct {
 	bytesWritten int
 }
 
+type brokerWriteEvent struct {
+	clientID     string
+	apiKey       int16
+	writtenBytes int
+}
+
+func TestBrokerFlushCallbackReportsAPIKeyAndWrittenBytes(t *testing.T) {
+	mockBroker := NewMockBroker(t, 0)
+	defer mockBroker.Close()
+
+	mockBroker.SetHandlerByMap(map[string]MockResponse{
+		"MetadataRequest": NewMockMetadataResponse(t).
+			SetBroker(mockBroker.Addr(), mockBroker.BrokerID()).
+			SetLeader("callback-topic", 0, mockBroker.BrokerID()),
+		"ProduceRequest": NewMockProduceResponse(t).
+			SetError("callback-topic", 0, ErrNoError),
+	})
+	brokerBytes := make(chan int, 2)
+	mockBroker.SetNotifier(func(bytesRead, _ int) {
+		brokerBytes <- bytesRead
+	})
+
+	events := make(chan brokerWriteEvent, 2)
+	conf := NewTestConfig()
+	conf.ApiVersionsRequest = false
+	conf.ClientID = "flush-callback-client"
+	conf.Producer.Flush.FlushCallback = func(clientID string, apiKey int16, writtenBytes int) {
+		events <- brokerWriteEvent{
+			clientID:     clientID,
+			apiKey:       apiKey,
+			writtenBytes: writtenBytes,
+		}
+	}
+
+	broker := NewBroker(mockBroker.Addr())
+	require.NoError(t, broker.Open(conf))
+	connected, err := broker.Connected()
+	require.NoError(t, err)
+	require.True(t, connected)
+	defer broker.Close()
+
+	_, err = broker.GetMetadata(&MetadataRequest{Topics: []string{"callback-topic"}})
+	require.NoError(t, err)
+
+	metadataEvent := waitForBrokerWriteEvent(t, events)
+	require.Equal(t, conf.ClientID, metadataEvent.clientID)
+	require.Equal(t, int16(apiKeyMetadata), metadataEvent.apiKey)
+	require.Positive(t, metadataEvent.writtenBytes)
+	require.Equal(t, waitForBrokerBytes(t, brokerBytes), metadataEvent.writtenBytes)
+
+	produceRequest := &ProduceRequest{RequiredAcks: WaitForLocal}
+	produceRequest.AddMessage("callback-topic", 0, &Message{Value: []byte("payload")})
+	_, err = broker.Produce(produceRequest)
+	require.NoError(t, err)
+
+	produceEvent := waitForBrokerWriteEvent(t, events)
+	require.Equal(t, conf.ClientID, produceEvent.clientID)
+	require.Equal(t, int16(apiKeyProduce), produceEvent.apiKey)
+	require.Positive(t, produceEvent.writtenBytes)
+	require.Equal(t, waitForBrokerBytes(t, brokerBytes), produceEvent.writtenBytes)
+}
+
+func waitForBrokerWriteEvent(t *testing.T, events <-chan brokerWriteEvent) brokerWriteEvent {
+	t.Helper()
+	select {
+	case event := <-events:
+		return event
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for FlushCallback")
+		return brokerWriteEvent{}
+	}
+}
+
+func waitForBrokerBytes(t *testing.T, brokerBytes <-chan int) int {
+	t.Helper()
+	select {
+	case bytes := <-brokerBytes:
+		return bytes
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for mock broker bytes")
+		return 0
+	}
+}
+
 func TestBrokerAccessors(t *testing.T) {
 	broker := NewBroker("abc:123")
 

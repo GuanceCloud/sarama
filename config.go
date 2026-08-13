@@ -268,7 +268,14 @@ type Config struct {
 			// `queue.buffering.max.messages` in the JVM producer.
 			MaxMessages int
 
-			FlushCallback func(clientID string, size int) // register callback when flush buffer to the kafka broker
+			// FlushCallback is called after a Kafka protocol request has been
+			// written to a broker connection. apiKey identifies the request type
+			// (for example, 0 for Produce and 3 for Metadata), and writtenBytes is
+			// the number of request bytes actually written, including the Kafka
+			// request length prefix and protocol header. The callback is invoked
+			// even when the write returns an error, in which case writtenBytes may
+			// be zero or a partial request size.
+			FlushCallback func(clientID string, apiKey int16, writtenBytes int)
 		}
 
 		Retry struct {

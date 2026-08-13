@@ -1189,7 +1189,7 @@ func (b *Broker) sendInternal(rb protocolBody, promise *responsePromise) error {
 	b.addRequestInFlightMetrics(1)
 	bytes, err := b.write(buf)
 	if b.conf.Producer.Flush.FlushCallback != nil {
-		b.conf.Producer.Flush.FlushCallback(b.conf.ClientID, bytes)
+		b.conf.Producer.Flush.FlushCallback(b.conf.ClientID, rb.key(), bytes)
 	}
 	b.updateOutgoingCommunicationMetrics(bytes)
 	b.updateProtocolMetrics(rb)
